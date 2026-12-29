@@ -16,12 +16,12 @@ use alacritty_terminal::{
 use rlibadwaita::widgets::{ScrollArea, Style};
 use rtk::{
     Color, Point, Rect, Size, TextStyle, Weight,
-    window::{CursorIcon, Event, Id, PointerButton, Request, TextEvent, Ui},
+    window::{Copied, CursorIcon, DropKind, Event, Id, PointerButton, Request, TextEvent, Ui},
 };
 
 use crate::{
     colors,
-    keys::{key_text, pasted_text},
+    keys::{key_text, pasted_text, quoted_paths},
     terminal::{GridSize, Terminal},
 };
 
@@ -105,6 +105,17 @@ impl Layout {
     }
 }
 
+/// Types dropped text and the paths of dropped files.
+fn follow_drops(ui: &mut Ui, area: Rect, terminal: &Terminal) {
+    let text = match ui.drop_area(area, &[DropKind::Files, DropKind::Text]).dropped {
+        Some(Copied::Files(copied)) => quoted_paths(&copied.files),
+        Some(Copied::Text(text)) => text,
+        None => return,
+    };
+    focus(ui);
+    terminal.type_text(pasted_text(&text, terminal.mode()));
+}
+
 impl View {
     /// Draws the terminal and returns what the window has to do.
     pub fn show(
@@ -120,6 +131,7 @@ impl View {
         let cell_px = ((layout.cell.width * scale) as u16, (layout.cell.height * scale) as u16);
         terminal.resize(layout.grid, cell_px);
         self.follow_keys(ui, terminal);
+        follow_drops(ui, area, terminal);
         let event = self.follow_pointer(ui, area, &layout, terminal);
         self.show_scrolled(ui, style, area, &layout, terminal);
         event

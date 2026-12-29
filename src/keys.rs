@@ -1,5 +1,7 @@
 //! Turns keys into what programs in a terminal expect.
 
+use std::path::PathBuf;
+
 use alacritty_terminal::term::TermMode;
 use rtk::window::{KeyPress, Keysym, Modifiers};
 
@@ -79,6 +81,12 @@ pub fn key_text(press: &KeyPress, mode: TermMode) -> Option<String> {
     Some(text.to_owned())
 }
 
+/// Returns paths the way a shell reads them as one word each, with a space after every one.
+pub fn quoted_paths(files: &[PathBuf]) -> String {
+    let quoted = |file: &PathBuf| format!("'{}' ", file.to_string_lossy().replace('\'', "'\\''"));
+    files.iter().map(quoted).collect()
+}
+
 /// Returns pasted text in a form that cannot press keys on its own.
 pub fn pasted_text(text: &str, mode: TermMode) -> String {
     let is_marked = mode.contains(TermMode::BRACKETED_PASTE);
@@ -134,6 +142,12 @@ mod tests {
             text(Keysym::c, "\u{3}", Modifiers::CTRL, TermMode::NONE).as_deref(),
             Some("\u{3}")
         );
+    }
+
+    #[test]
+    fn a_path_cannot_run_anything_in_a_shell() {
+        let files = ["/a b", "/it's; $(rm)"].map(PathBuf::from);
+        assert_eq!(quoted_paths(&files), r"'/a b' '/it'\''s; $(rm)' ");
     }
 
     #[test]
