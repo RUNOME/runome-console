@@ -452,6 +452,8 @@ where
         let columns = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
         let rect = layout.rect(line.0 as usize, cursor.point.column.0, columns);
         draw_cursor(ui, layout, (cursor.shape, rect), cell.c);
+        let style = TextStyle::new(font_size, colors::FOREGROUND).monospace();
+        ui.type_at(Id::new(SCREEN), rect, style, colors::BACKGROUND);
     }
 }
 
