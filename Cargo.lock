@@ -1001,6 +1001,7 @@ name = "rnome-console"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "regex-syntax",
  "rlibadwaita",
  "rtk",
  "rustix",

@@ -2,8 +2,11 @@
 
 use std::{env, io, process::Command, thread};
 
-use rlibadwaita::widgets::{
-    Answer, ButtonKind, HeaderBar, Menu, MenuItem, Question, Style, StyleWatch, TabAction, tab_bar,
+use rlibadwaita::{
+    ColorScheme,
+    widgets::{
+        Answer, ButtonKind, FindEvent, FindField, HeaderBar, Menu, MenuItem, Question, Style, TabAction, tab_bar,
+    },
 };
 use rtk::{
     Color, Point, Rect,
@@ -13,8 +16,9 @@ use tracing::error;
 
 use crate::{
     colors,
+    search::{Search, find},
     terminal::{Start, Terminal},
-    view::{View, ViewEvent, copy_selection, select_all},
+    view::{self, View, ViewEvent, copy_selection, select_all, selected_text},
 };
 
 const FONT_SIZE: f32 = 14.5;
@@ -38,19 +42,21 @@ enum Action {
     Copy,
     Paste,
     SelectAll,
+    Find,
     ZoomIn,
     ZoomOut,
     ZoomReset,
     Fullscreen,
 }
 
-const SHORTCUTS: [(Modifiers, Keysym, Action); 14] = [
+const SHORTCUTS: [(Modifiers, Keysym, Action); 15] = [
     (Modifiers::CTRL_SHIFT, Keysym::t, Action::NewTab),
     (Modifiers::CTRL_SHIFT, Keysym::n, Action::NewWindow),
     (Modifiers::CTRL_SHIFT, Keysym::w, Action::CloseTab),
     (Modifiers::CTRL_SHIFT, Keysym::c, Action::Copy),
     (Modifiers::CTRL_SHIFT, Keysym::v, Action::Paste),
     (Modifiers::CTRL_SHIFT, Keysym::a, Action::SelectAll),
+    (Modifiers::CTRL_SHIFT, Keysym::f, Action::Find),
     (Modifiers::CTRL, Keysym::Page_Down, Action::NextTab),
     (Modifiers::CTRL, Keysym::Page_Up, Action::PreviousTab),
     (Modifiers::CTRL, Keysym::equal, Action::ZoomIn),
@@ -75,24 +81,28 @@ struct Tab {
 
 pub struct Console {
     waker: Waker,
-    style: StyleWatch,
+    style: Style,
     tabs: Vec<Tab>,
     selected: usize,
     zoom: f32,
     menu: Menu<MenuKind>,
     closing: Option<Closing>,
+    finder: FindField,
+    is_finding: bool,
 }
 
 impl Console {
     pub fn new(waker: Waker, start: Start) -> io::Result<Self> {
         let mut console = Self {
-            style: StyleWatch::start(waker.clone()),
+            style: Style::new(ColorScheme::Dark),
             waker,
             tabs: Vec::new(),
             selected: 0,
             zoom: 1.0,
             menu: Menu::default(),
             closing: None,
+            finder: FindField::backward(),
+            is_finding: false,
         };
         console.open_tab(start)?;
         Ok(console)
@@ -179,6 +189,10 @@ impl Console {
             Action::Copy => copy_selection(ui, terminal),
             Action::Paste => ui.request(Request::Paste),
             Action::SelectAll => select_all(terminal),
+            Action::Find => {
+                self.is_finding = true;
+                self.finder.open(ui, selected_text(terminal));
+            }
             Action::ZoomIn => self.zoom = (self.zoom * ZOOM_STEP).min(MAX_ZOOM),
             Action::ZoomOut => self.zoom = (self.zoom / ZOOM_STEP).max(MIN_ZOOM),
             Action::ZoomReset => self.zoom = 1.0,
@@ -198,8 +212,43 @@ impl Console {
             let below = Point::new(header.free_area().right(), rest.y);
             self.menu.open(MenuKind::Main, below);
         }
+        let finder = header.end_button(ui, style, "find", "edit-find-symbolic");
+        if finder.is_clicked && self.is_finding {
+            self.close_finder(ui);
+        } else if finder.is_clicked {
+            self.act(Action::Find, ui);
+        }
         let title = self.tabs[self.selected].terminal.title();
         header.finish(ui, style, title, None);
+        rest
+    }
+
+    fn close_finder(&mut self, ui: &mut Ui) {
+        self.is_finding = false;
+        view::focus(ui);
+        ui.refresh();
+    }
+
+    /// Draws the search at the top of an area and returns the rest.
+    fn find_bar(&mut self, ui: &mut Ui, style: &Style, area: Rect) -> Rect {
+        if !self.is_finding {
+            return area;
+        }
+        let (mut left, rest) = FindField::bar(area);
+        let search = match self.finder.show(ui, style, &mut left) {
+            Some(FindEvent::Find { is_backward }) => Some(Search::Next { is_backward }),
+            Some(FindEvent::Changed) => Some(Search::Newest),
+            Some(FindEvent::Dismissed) => {
+                self.close_finder(ui);
+                None
+            }
+            None => None,
+        };
+        if let Some(search) = search {
+            let mut screen = self.tabs[self.selected].terminal.screen.lock();
+            self.finder.is_missing = !find(&mut screen, self.finder.text(), search);
+        }
+        self.finder.show_result(ui, style, left);
         rest
     }
 
@@ -228,6 +277,7 @@ impl Console {
                 None => {}
             }
         }
+        rest = self.find_bar(ui, style, rest);
         let Tab { terminal, view } = &mut self.tabs[self.selected];
         let event = view.show(ui, style, rest, terminal, FONT_SIZE * self.zoom);
         if let Some(ViewEvent::OpenMenu(at)) = event {
@@ -257,6 +307,8 @@ impl Console {
                 MenuItem::new("Copy", "Ctrl+Shift+C", Action::Copy).enabled_if(has_selection),
                 MenuItem::new("Paste", "Ctrl+Shift+V", Action::Paste),
                 MenuItem::new("Select All", "Ctrl+Shift+A", Action::SelectAll),
+                MenuItem::Line,
+                MenuItem::new("Find", "Ctrl+Shift+F", Action::Find),
             ],
         };
         if let Some(action) = self.menu.show(ui, style, &items) {
@@ -303,15 +355,19 @@ impl App for Console {
     }
 
     fn background(&self) -> Color {
-        colors::background(self.style.style().scheme)
+        colors::BACKGROUND
     }
 
     fn show(&mut self, ui: &mut Ui) {
         if self.tabs.is_empty() {
             return;
         }
-        let style = self.style.style();
+        let style = self.style;
         let is_covered = self.menu.is_open() || self.closing.is_some();
+        // Header buttons do not keep the keyboard, because Enter and Space belong to the shell.
+        if !is_covered && !self.finder.has_focus(ui) {
+            view::focus(ui);
+        }
         ui.covered(is_covered, |ui| self.content(ui, &style));
         if !self.tabs.is_empty() {
             self.show_menu(ui, &style);
@@ -325,10 +381,9 @@ impl App for Console {
     }
 
     fn is_running(&mut self) -> bool {
-        let scheme = self.style.style().scheme;
         for index in (0..self.tabs.len()).rev() {
             let terminal = &mut self.tabs[index].terminal;
-            terminal.follow(scheme);
+            terminal.follow();
             if !terminal.is_running() {
                 // The number of the tab in the question may mean another tab now.
                 self.closing = None;

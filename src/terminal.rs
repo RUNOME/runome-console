@@ -20,7 +20,6 @@ use alacritty_terminal::{
     term::{Config, Osc52, Term, TermMode},
     tty::{self, Options, Shell},
 };
-use rlibadwaita::ColorScheme;
 use rtk::window::Waker;
 use tracing::{debug, warn};
 
@@ -38,6 +37,10 @@ pub struct Listener {
 
 impl EventListener for Listener {
     fn send_event(&self, event: Event) {
+        // Drawing causes this event, so waking the window for it would draw without end.
+        if matches!(event, Event::MouseCursorDirty) {
+            return;
+        }
         // The window is about to close when nobody listens any more.
         if self.events.send(event).is_ok() {
             self.waker.wake();
@@ -185,14 +188,14 @@ impl Terminal {
     }
 
     /// Takes in what the shell did since the last call.
-    pub fn follow(&mut self, scheme: ColorScheme) {
+    pub fn follow(&mut self) {
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Title(title) => self.title = title,
                 Event::ResetTitle => DEFAULT_TITLE.clone_into(&mut self.title),
                 Event::PtyWrite(text) => self.write(text.into_bytes()),
                 Event::ColorRequest(index, answer) => {
-                    let color = colors::by_index(index, self.screen.lock().colors(), scheme);
+                    let color = colors::by_index(index, self.screen.lock().colors());
                     self.write(answer(colors::to_rgb(color)).into_bytes());
                 }
                 Event::TextAreaSizeRequest(answer) => self.write(answer(self.size).into_bytes()),

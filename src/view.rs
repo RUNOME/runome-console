@@ -13,13 +13,10 @@ use alacritty_terminal::{
     },
     vte::ansi::CursorShape,
 };
-use rlibadwaita::{
-    ColorScheme,
-    widgets::{ScrollArea, Style},
-};
+use rlibadwaita::widgets::{ScrollArea, Style};
 use rtk::{
     Color, Point, Rect, Size, TextStyle, Weight,
-    window::{CursorIcon, Event, PointerButton, Request, TextEvent, Ui},
+    window::{CursorIcon, Event, Id, PointerButton, Request, TextEvent, Ui},
 };
 
 use crate::{
@@ -31,7 +28,8 @@ use crate::{
 /// Space between the text and the edge of the window.
 const PADDING: f32 = 6.0;
 const LINE_HEIGHT_RATIO: f32 = 1.3;
-const SELECTION_COLOR: Color = Color::from_rgb(0x55_6b_80);
+const SELECTION_COLOR: Color = Color::from_rgb(0x005e_5c64);
+const SCREEN: &str = "screen";
 const THIN_CURSOR_WIDTH: f32 = 2.0;
 /// How often the text moves while the pointer selects beyond the edge.
 const EDGE_SCROLL_TIME: Duration = Duration::from_millis(40);
@@ -128,7 +126,9 @@ impl View {
     }
 
     fn follow_keys(&mut self, ui: &mut Ui, terminal: &Terminal) {
-        while let Some(event) = ui.take_text_event() {
+        while ui.has_focus(Id::new(SCREEN))
+            && let Some(event) = ui.take_text_event()
+        {
             let mode = terminal.mode();
             let text = match event {
                 TextEvent::Key(press) => key_text(&press, mode),
@@ -153,6 +153,7 @@ impl View {
                 Event::Press { button, at, clicks } if area.contains(*at) => Some((*button, *at, *clicks)),
                 _ => None,
             }) {
+                focus(ui);
                 let (place, side) = layout.place_at(at);
                 match button {
                     _ if is_reported => {
@@ -161,7 +162,7 @@ impl View {
                     }
                     PointerButton::Left => self.start_selection(ui, terminal, place, side, clicks),
                     PointerButton::Right => event = Some(ViewEvent::OpenMenu(at)),
-                    PointerButton::Middle => {}
+                    PointerButton::Middle => ui.request(Request::PasteMarked),
                 }
             }
             if is_reported || mode.contains(TermMode::ALT_SCREEN) {
@@ -176,7 +177,11 @@ impl View {
             .take(|event| matches!(event, Event::Release { .. }).then_some(()))
             .is_some()
         {
-            self.is_selecting = false;
+            if std::mem::take(&mut self.is_selecting)
+                && let Some(text) = selected_text(terminal)
+            {
+                ui.request(Request::OfferMarked(text));
+            }
             if let Some((button, place)) = self.reported.take() {
                 report(terminal, mode, button_code(button), place, false);
             }
@@ -264,7 +269,7 @@ impl View {
             let hidden = ((area.y - content.y) / line_height).round() as usize;
             let wanted = history.saturating_sub(hidden);
             screen.scroll_display(Scroll::Delta(wanted as i32 - shown as i32));
-            draw_screen(ui, style.scheme, layout, &screen);
+            draw_screen(ui, layout, &screen);
         });
         self.shown_history = screen.grid().display_offset();
     }
@@ -305,18 +310,14 @@ struct Look {
     text: Color,
     background: Color,
     is_bold: bool,
+    is_italic: bool,
     lines: Flags,
 }
 
 impl Look {
-    fn new(
-        cell: &Cell,
-        is_selected: bool,
-        changed: &alacritty_terminal::term::color::Colors,
-        scheme: ColorScheme,
-    ) -> Self {
-        let mut text = colors::resolve(cell.fg, changed, scheme);
-        let mut background = colors::resolve(cell.bg, changed, scheme);
+    fn new(cell: &Cell, is_selected: bool, changed: &alacritty_terminal::term::color::Colors) -> Self {
+        let mut text = colors::resolve(cell.fg, changed);
+        let mut background = colors::resolve(cell.bg, changed);
         if cell.flags.contains(Flags::INVERSE) {
             std::mem::swap(&mut text, &mut background);
         }
@@ -333,6 +334,7 @@ impl Look {
             text,
             background,
             is_bold: cell.flags.contains(Flags::BOLD),
+            is_italic: cell.flags.contains(Flags::ITALIC),
             lines: cell.flags & (Flags::ALL_UNDERLINES | Flags::STRIKEOUT),
         }
     }
@@ -363,7 +365,10 @@ impl Run {
             } else {
                 Weight::Regular
             };
-            let style = TextStyle::new(font_size, self.look.text).monospace().weight(weight);
+            let style = TextStyle {
+                is_italic: self.look.is_italic,
+                ..TextStyle::new(font_size, self.look.text).monospace().weight(weight)
+            };
             ui.text
                 .draw_cells(ui.canvas, &self.text, rect.origin(), layout.cell, style);
         }
@@ -382,7 +387,7 @@ impl Run {
     }
 }
 
-fn draw_screen<T>(ui: &mut Ui, scheme: ColorScheme, layout: &Layout, screen: &alacritty_terminal::Term<T>)
+fn draw_screen<T>(ui: &mut Ui, layout: &Layout, screen: &alacritty_terminal::Term<T>)
 where
     T: alacritty_terminal::event::EventListener,
 {
@@ -402,7 +407,7 @@ where
             continue;
         }
         let is_selected = selection.is_some_and(|range| range.contains(cell.point));
-        let look = Look::new(cell.cell, is_selected, content.colors, scheme);
+        let look = Look::new(cell.cell, is_selected, content.colors);
         let letter = if cell.c == '\t' { ' ' } else { cell.c };
         let extra = cell.zerowidth().unwrap_or_default();
         match runs.last_mut() {
@@ -420,7 +425,7 @@ where
             }),
         }
     }
-    let usual = colors::background(scheme);
+    let usual = colors::BACKGROUND;
     let font_size = layout.cell.height / LINE_HEIGHT_RATIO;
     for run in &runs {
         run.draw_background(ui, layout, usual);
@@ -434,12 +439,12 @@ where
         let cell = &screen.grid()[cursor.point];
         let columns = if cell.flags.contains(Flags::WIDE_CHAR) { 2 } else { 1 };
         let rect = layout.rect(line.0 as usize, cursor.point.column.0, columns);
-        draw_cursor(ui, scheme, layout, (cursor.shape, rect), cell.c);
+        draw_cursor(ui, layout, (cursor.shape, rect), cell.c);
     }
 }
 
-fn draw_cursor(ui: &mut Ui, scheme: ColorScheme, layout: &Layout, (shape, rect): (CursorShape, Rect), letter: char) {
-    let color = colors::foreground(scheme);
+fn draw_cursor(ui: &mut Ui, layout: &Layout, (shape, rect): (CursorShape, Rect), letter: char) {
+    let color = colors::FOREGROUND;
     match shape {
         CursorShape::Beam => {
             let (bar, _) = rect.split_left(THIN_CURSOR_WIDTH);
@@ -453,19 +458,28 @@ fn draw_cursor(ui: &mut Ui, scheme: ColorScheme, layout: &Layout, (shape, rect):
         _ => {
             ui.canvas.fill(rect, color);
             let font_size = layout.cell.height / LINE_HEIGHT_RATIO;
-            let style = TextStyle::new(font_size, colors::background(scheme)).monospace();
+            let style = TextStyle::new(font_size, colors::BACKGROUND).monospace();
             ui.text
                 .draw_cells(ui.canvas, &letter.to_string(), rect.origin(), layout.cell, style);
         }
     }
 }
 
+/// Gives the screen the keyboard.
+pub fn focus(ui: &mut Ui) {
+    ui.focus(Id::new(SCREEN));
+}
+
 /// Copies the selected text.
 pub fn copy_selection(ui: &mut Ui, terminal: &Terminal) {
-    let text = terminal.screen.lock().selection_to_string();
-    if let Some(text) = text.filter(|text| !text.is_empty()) {
+    if let Some(text) = selected_text(terminal) {
         ui.request(Request::Copy(text));
     }
+}
+
+pub fn selected_text(terminal: &Terminal) -> Option<String> {
+    let text = terminal.screen.lock().selection_to_string();
+    text.filter(|text| !text.is_empty())
 }
 
 pub fn select_all(terminal: &Terminal) {

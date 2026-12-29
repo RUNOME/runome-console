@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 alacritty_terminal = "0.26"
+regex-syntax = "0.8.12"
 rlibadwaita = { path = "../rlibadwaita", features = ["widgets"] }
 rtk = { path = "../rtk", features = ["window"] }
 rustix = { version = "1", features = ["termios"] }

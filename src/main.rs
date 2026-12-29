@@ -3,6 +3,7 @@
 mod app;
 mod colors;
 mod keys;
+mod search;
 mod terminal;
 mod view;
 

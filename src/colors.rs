@@ -4,7 +4,6 @@ use alacritty_terminal::{
     term::color::Colors,
     vte::ansi::{Color as TermColor, NamedColor, Rgb},
 };
-use rlibadwaita::ColorScheme;
 use rtk::Color;
 
 /// The eight basic colors and their bright versions.
@@ -12,25 +11,13 @@ const BASIC: [u32; 16] = [
     0x24_1f_31, 0xc0_1c_28, 0x2e_c2_7e, 0xf5_c2_11, 0x1e_78_e4, 0x98_41_bb, 0x0a_b9_dc, 0xc0_bf_bc, 0x5e_5c_65,
     0xed_33_3b, 0x57_e3_89, 0xf8_e4_5c, 0x51_a1_ff, 0xc0_61_cb, 0x4f_d2_fd, 0xf6_f5_f4,
 ];
-const DARK: Color = Color::from_rgb(0x1d_1d_20);
+/// The terminal stays dark when the desktop is light.
+pub const BACKGROUND: Color = Color::from_rgb(0x1d_1d_20);
+pub const FOREGROUND: Color = Color::WHITE;
 const DIM_OPACITY: f32 = 0.6;
 const FIRST_CUBE_COLOR: usize = 16;
 const FIRST_GRAY: usize = 232;
 const COLOR_COUNT: usize = 256;
-
-pub fn background(scheme: ColorScheme) -> Color {
-    match scheme {
-        ColorScheme::Light => Color::WHITE,
-        ColorScheme::Dark => DARK,
-    }
-}
-
-pub fn foreground(scheme: ColorScheme) -> Color {
-    match scheme {
-        ColorScheme::Light => DARK,
-        ColorScheme::Dark => Color::WHITE,
-    }
-}
 
 /// Returns one of the 256 colors every terminal has, the last of which are a cube and grays.
 fn numbered(index: usize) -> Color {
@@ -67,24 +54,24 @@ fn from_rgb(color: Rgb) -> Color {
 }
 
 /// Returns a color by its number, where programs can have changed it.
-pub fn by_index(index: usize, changed: &Colors, scheme: ColorScheme) -> Color {
+pub fn by_index(index: usize, changed: &Colors) -> Color {
     if let Some(color) = changed[index] {
         return from_rgb(color);
     }
     let is_dim = |color: usize| (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&color);
     match index {
         _ if index < COLOR_COUNT => numbered(index),
-        _ if index == NamedColor::Background as usize => background(scheme),
-        _ if index == NamedColor::DimForeground as usize => foreground(scheme).with_opacity(DIM_OPACITY),
+        _ if index == NamedColor::Background as usize => BACKGROUND,
+        _ if index == NamedColor::DimForeground as usize => FOREGROUND.with_opacity(DIM_OPACITY),
         _ if is_dim(index) => numbered(index - NamedColor::DimBlack as usize).with_opacity(DIM_OPACITY),
-        _ => foreground(scheme),
+        _ => FOREGROUND,
     }
 }
 
-pub fn resolve(color: TermColor, changed: &Colors, scheme: ColorScheme) -> Color {
+pub fn resolve(color: TermColor, changed: &Colors) -> Color {
     match color {
-        TermColor::Named(name) => by_index(name as usize, changed, scheme),
-        TermColor::Indexed(index) => by_index(usize::from(index), changed, scheme),
+        TermColor::Named(name) => by_index(name as usize, changed),
+        TermColor::Indexed(index) => by_index(usize::from(index), changed),
         TermColor::Spec(color) => from_rgb(color),
     }
 }
@@ -115,10 +102,10 @@ mod tests {
     }
 
     #[test]
-    fn text_and_background_follow_the_style() {
-        let color = |name, scheme| resolve(TermColor::Named(name), &Colors::default(), scheme);
-        assert_eq!(color(NamedColor::Background, ColorScheme::Light), Color::WHITE);
-        assert_eq!(color(NamedColor::Foreground, ColorScheme::Dark), Color::WHITE);
-        assert_eq!(color(NamedColor::Cursor, ColorScheme::Light), DARK);
+    fn the_terminal_is_light_text_on_a_dark_background() {
+        let color = |name| resolve(TermColor::Named(name), &Colors::default());
+        assert_eq!(color(NamedColor::Background), BACKGROUND);
+        assert_eq!(color(NamedColor::Foreground), Color::WHITE);
+        assert_eq!(color(NamedColor::Cursor), Color::WHITE);
     }
 }
