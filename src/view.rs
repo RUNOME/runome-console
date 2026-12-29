@@ -28,7 +28,7 @@ use crate::{
 /// Space between the text and the edge of the window.
 const PADDING: f32 = 6.0;
 const LINE_HEIGHT_RATIO: f32 = 1.3;
-const SELECTION_COLOR: Color = Color::from_rgb(0x005e_5c64);
+const SELECTION_COLOR: Color = Color::from_rgb(0x7a_3c_1c);
 const SCREEN: &str = "screen";
 const THIN_CURSOR_WIDTH: f32 = 2.0;
 /// How often the text moves while the pointer selects beyond the edge.
