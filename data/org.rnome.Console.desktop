@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=Console
+Comment=Use the command line
+Exec=rnome-console
+TryExec=rnome-console
+Icon=org.gnome.Console
+Type=Application
+Categories=System;TerminalEmulator;
+Keywords=command;prompt;shell;terminal;
+StartupNotify=true
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=rnome-console
