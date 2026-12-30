@@ -3,6 +3,7 @@
 use std::{
     env, fs, io,
     ops::RangeInclusive,
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, channel},
     thread,
@@ -19,7 +20,6 @@ use crate::{
     schemes::{SCHEMES, Scheme},
 };
 
-const FILE_NAME: &str = "console.toml";
 pub const FONT_SIZES: RangeInclusive<u32> = 6..=40;
 pub const LINE_SPACINGS: RangeInclusive<u32> = 80..=200;
 pub const LETTER_SPACINGS: RangeInclusive<u32> = 80..=200;
@@ -159,7 +159,7 @@ impl Settings {
     }
 
     /// Replaces the file in one step, so a crash never leaves half of it.
-    fn save(&self, file: &Path) -> io::Result<()> {
+    pub fn save(&self, file: &Path) -> io::Result<()> {
         let text = toml::to_string(self).map_err(io::Error::other)?;
         let new_file = file.with_extension("toml.new");
         fs::write(&new_file, text)?;
@@ -168,7 +168,7 @@ impl Settings {
 }
 
 /// Returns the folder for the settings of the user who runs this program.
-fn settings_folder() -> io::Result<PathBuf> {
+pub fn settings_folder() -> io::Result<PathBuf> {
     let own = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|folder| folder.is_absolute());
@@ -186,10 +186,10 @@ pub struct SettingsFile {
 }
 
 impl SettingsFile {
-    pub fn open(waker: Waker) -> io::Result<Self> {
-        let folder = settings_folder()?;
+    /// Opens the preferences in a file, which does not have to exist yet.
+    pub fn open(waker: Waker, file: PathBuf) -> io::Result<Self> {
+        let folder = file.parent().map(Path::to_owned).unwrap_or_default();
         fs::create_dir_all(&folder)?;
-        let file = folder.join(FILE_NAME);
         let current = Settings::load(&file).unwrap_or_else(|error| {
             warn!(%error, file = %file.display(), "The settings cannot be read, so the usual ones are used");
             Settings::default()
@@ -228,6 +228,10 @@ impl SettingsFile {
 fn watch(folder: &Path, file: PathBuf, waker: Waker) -> io::Result<Receiver<Settings>> {
     let queue = inotify::init(CreateFlags::CLOEXEC)?;
     inotify::add_watch(&queue, folder, WatchFlags::CLOSE_WRITE | WatchFlags::MOVED_TO)?;
+    let own_name = file
+        .file_name()
+        .map(|name| name.as_bytes().to_vec())
+        .unwrap_or_default();
     let (sender, changes) = channel();
     let work = move || {
         const BUFFER_BYTES: usize = 4096;
@@ -235,10 +239,7 @@ fn watch(folder: &Path, file: PathBuf, waker: Waker) -> io::Result<Receiver<Sett
         let mut events = Reader::new(&queue, &mut buffer);
         loop {
             match events.next() {
-                Ok(event)
-                    if event
-                        .file_name()
-                        .is_some_and(|name| name.to_bytes() == FILE_NAME.as_bytes()) => {}
+                Ok(event) if event.file_name().is_some_and(|name| name.to_bytes() == own_name) => {}
                 Ok(_) => continue,
                 Err(rustix::io::Errno::INTR) => continue,
                 Err(error) => {

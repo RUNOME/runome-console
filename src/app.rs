@@ -20,7 +20,8 @@ use rtk::{
 use tracing::error;
 
 use crate::{
-    PREFERENCES_ARGUMENT,
+    PREFERENCES_ARGUMENT, PROFILE_ARGUMENT,
+    profiles::Profiles,
     search::{Search, find},
     settings::{Bell, SettingsFile, share},
     terminal::{Start, Terminal},
@@ -41,6 +42,8 @@ const BELL_SOUND: &str = "/usr/share/sounds/freedesktop/stereo/bell.oga";
 enum MenuKind {
     Main,
     Text,
+    /// The sets of preferences.
+    Profiles,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +62,9 @@ enum Action {
     ZoomReset,
     Fullscreen,
     Preferences,
+    ShowProfiles,
+    /// Uses the profile at this place of the list.
+    UseProfile(usize),
 }
 
 const SHORTCUTS: [(Modifiers, Keysym, Action); 16] = [
@@ -95,6 +101,12 @@ struct Tab {
 pub struct Console {
     waker: Waker,
     settings: SettingsFile,
+    profiles: Profiles,
+    /// The name of the profile in use.
+    profile: String,
+    /// The names in the menu while it is open.
+    profile_names: Vec<String>,
+    menu_at: Point,
     rung_at: Option<Instant>,
     tabs: Vec<Tab>,
     selected: usize,
@@ -106,9 +118,13 @@ pub struct Console {
 }
 
 impl Console {
-    pub fn new(waker: Waker, start: Start) -> io::Result<Self> {
+    pub fn new(waker: Waker, start: Start, profiles: Profiles, profile: String) -> io::Result<Self> {
         let mut console = Self {
-            settings: SettingsFile::open(waker.clone())?,
+            settings: SettingsFile::open(waker.clone(), profiles.file(&profile))?,
+            profiles,
+            profile,
+            profile_names: Vec::new(),
+            menu_at: Point::default(),
             rung_at: None,
             waker,
             tabs: Vec::new(),
@@ -165,6 +181,7 @@ impl Console {
     fn new_window(&self) {
         let folder = self.tabs[self.selected].terminal.folder();
         open_window(|command| {
+            command.args([PROFILE_ARGUMENT, &self.profile]);
             if let Some(folder) = folder {
                 command.current_dir(folder);
             }
@@ -240,10 +257,35 @@ impl Console {
             Action::ZoomReset => self.zoom = 1.0,
             Action::Fullscreen => ui.request(Request::ToggleFullscreen),
             Action::Preferences => open_window(|command| {
-                command.arg(PREFERENCES_ARGUMENT);
+                command.args([PREFERENCES_ARGUMENT, PROFILE_ARGUMENT, &self.profile]);
             }),
+            Action::ShowProfiles => match self.profiles.names() {
+                Ok(names) => {
+                    self.profile_names = names;
+                    self.menu.open(MenuKind::Profiles, self.menu_at);
+                }
+                Err(error) => error!(%error, "The profiles cannot be listed"),
+            },
+            Action::UseProfile(index) => self.use_profile(index),
         }
         ui.refresh();
+    }
+
+    /// Gives all tabs of the window other preferences.
+    fn use_profile(&mut self, index: usize) {
+        let Some(name) = self.profile_names.get(index) else {
+            return;
+        };
+        match SettingsFile::open(self.waker.clone(), self.profiles.file(name)) {
+            Ok(settings) => {
+                self.settings = settings;
+                self.profile.clone_from(name);
+                for tab in &self.tabs {
+                    tab.terminal.use_settings(self.settings.get());
+                }
+            }
+            Err(error) => error!(%error, name, "The profile cannot be used"),
+        }
     }
 
     fn header(&mut self, ui: &mut Ui, style: &Style) -> Rect {
@@ -255,6 +297,7 @@ impl Console {
         let menu = header.end_button(ui, style, "menu", "open-menu-symbolic");
         if menu.is_clicked {
             let below = Point::new(header.free_area().right(), rest.y);
+            self.menu_at = below;
             self.menu.open(MenuKind::Main, below);
         }
         let finder = header.end_button(ui, style, "find", "edit-find-symbolic");
@@ -332,6 +375,7 @@ impl Console {
         };
         let event = view.show(ui, style, rest, terminal, appearance);
         if let Some(ViewEvent::OpenMenu(at)) = event {
+            self.menu_at = at;
             self.menu.open(MenuKind::Text, at);
             ui.refresh();
         }
@@ -354,6 +398,7 @@ impl Console {
                 MenuItem::Line,
                 MenuItem::new("Full Screen", "F11", Action::Fullscreen),
                 MenuItem::Line,
+                MenuItem::new("Profile…", "", Action::ShowProfiles),
                 MenuItem::new("Preferences", "Ctrl+,", Action::Preferences),
             ],
             MenuKind::Text => vec![
@@ -363,8 +408,16 @@ impl Console {
                 MenuItem::Line,
                 MenuItem::new("Find", "Ctrl+Shift+F", Action::Find),
                 MenuItem::Line,
+                MenuItem::new("Profile…", "", Action::ShowProfiles),
                 MenuItem::new("Preferences", "Ctrl+,", Action::Preferences),
             ],
+            MenuKind::Profiles => {
+                let item = |(index, name): (usize, &String)| {
+                    let is_used = *name == self.profile;
+                    MenuItem::new(name.clone(), if is_used { "✓" } else { "" }, Action::UseProfile(index))
+                };
+                self.profile_names.iter().enumerate().map(item).collect()
+            }
         };
         if let Some(action) = self.menu.show(ui, style, &items) {
             self.act(action, ui);

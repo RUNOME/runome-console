@@ -5,8 +5,8 @@ use std::{io, ops::RangeInclusive};
 use rlibadwaita::{
     ColorScheme,
     widgets::{
-        ButtonKind, Chooser, ChooserEvent, ColorEvent, ColorPicker, FieldEvent, HeaderBar, Page, RowButton, RowContent,
-        ScrollArea, Style, TextField,
+        Answer, ButtonKind, Chooser, ChooserEvent, ColorEvent, ColorPicker, FieldEvent, HeaderBar, Page, Question,
+        RowButton, RowContent, ScrollArea, Style, TextField,
     },
 };
 use rtk::{
@@ -16,6 +16,7 @@ use rtk::{
 
 use crate::{
     colors::{BASIC_COUNT, ColorSet},
+    profiles::{FIRST_NAME, Profiles},
     schemes::SCHEMES,
     settings::{
         Bell, CursorShape, FONT_SIZES, LETTER_SPACINGS, LINE_SPACINGS, OPACITIES, PADDINGS, Settings, SettingsFile,
@@ -74,9 +75,13 @@ enum Choice {
     Font,
     History,
     Bell,
+    Profile,
 }
 
 enum Dialog {
+    RemoveProfile,
+    /// Says why something did not work.
+    Problem(String),
     Color(Part, ColorPicker),
     Choice(Choice, Chooser),
 }
@@ -85,9 +90,18 @@ enum Dialog {
 enum Ask {
     Color(Part),
     Choice(Choice),
+    RemoveProfile,
+    Problem(String),
 }
 
 pub struct Preferences {
+    waker: Waker,
+    profiles: Profiles,
+    profile_names: Vec<String>,
+    profile: String,
+    is_usual: bool,
+    /// The name while the user changes it.
+    name: TextField,
     settings: SettingsFile,
     scroll: ScrollArea,
     page_height: f32,
@@ -131,9 +145,15 @@ fn number(page: &mut Page, title: &str, unit: &str, range: RangeInclusive<u32>, 
 }
 
 impl Preferences {
-    pub fn new(waker: Waker) -> io::Result<Self> {
-        let settings = SettingsFile::open(waker)?;
+    pub fn new(waker: Waker, profiles: Profiles, profile: String) -> io::Result<Self> {
+        let settings = SettingsFile::open(waker.clone(), profiles.file(&profile))?;
         Ok(Self {
+            waker,
+            profile_names: profiles.names()?,
+            is_usual: profiles.usual()? == profile,
+            profiles,
+            name: TextField::new(profile.clone()),
+            profile,
             command: TextField::new(settings.get().command.clone()),
             settings,
             scroll: ScrollArea::default(),
@@ -142,13 +162,83 @@ impl Preferences {
         })
     }
 
+    /// Shows another profile.
+    fn use_profile(&mut self, name: String) -> io::Result<()> {
+        let settings = SettingsFile::open(self.waker.clone(), self.profiles.file(&name))?;
+        self.profile_names = self.profiles.names()?;
+        self.is_usual = self.profiles.usual()? == name;
+        self.command.set_text(settings.get().command.clone());
+        self.name.set_text(name.clone());
+        self.settings = settings;
+        self.profile = name;
+        Ok(())
+    }
+
+    fn show_profile(&mut self, page: &mut Page) -> Option<Ask> {
+        let is_first = self.profile == FIRST_NAME;
+        page.group("Profile", if is_first { 3 } else { 4 });
+        let used = RowContent {
+            subtitle: "Everything below belongs to this profile",
+            ..row("Profile")
+        };
+        if page.choice(used, &self.profile) {
+            return Some(Ask::Choice(Choice::Profile));
+        }
+        let mut result = Ok(());
+        if !is_first && page.field(row("Name"), &mut self.name, "") == Some(FieldEvent::Submitted) {
+            let name = self.name.text().trim().to_owned();
+            if name != self.profile {
+                let renamed = self.profiles.rename(&self.profile, &name);
+                result = renamed.and_then(|()| self.use_profile(name));
+                page.ui.refresh();
+            }
+        }
+        if page.switch(row("Use for New Windows"), self.is_usual) {
+            // Something has to stay in use, so switching it off returns to the first profile.
+            let name = if self.is_usual { FIRST_NAME } else { &self.profile };
+            result = self
+                .profiles
+                .set_usual(name)
+                .and_then(|()| self.profiles.usual())
+                .map(|usual| {
+                    self.is_usual = usual == self.profile;
+                });
+        }
+        let button = |label, kind| RowButton {
+            label,
+            kind,
+            width: 90.0,
+        };
+        let buttons = [
+            button("Copy", ButtonKind::Normal),
+            button("Remove…", ButtonKind::Destructive),
+        ];
+        let shown = if is_first { &buttons[..1] } else { &buttons[..] };
+        let more = RowContent {
+            subtitle: "A copy can be changed on its own",
+            ..row("More Profiles")
+        };
+        match page.buttons("profile", more, shown) {
+            Some(0) => {
+                let copied = self.profiles.copy(&self.profile, self.settings.get());
+                result = copied.and_then(|name| self.use_profile(name));
+            }
+            Some(_) => return Some(Ask::RemoveProfile),
+            None => {}
+        }
+        result
+            .err()
+            .map(|error| Ask::Problem(format!("This did not work: {error}.")))
+    }
+
     fn show_page(&mut self, page: &mut Page) -> Option<Ask> {
         draw_sample(page, self.settings.get());
+        let profile = self.show_profile(page);
         let colors = self.show_colors(page);
         let text = self.show_text(page);
         self.show_cursor(page);
         let behavior = self.show_behavior(page);
-        colors.or(text).or(behavior)
+        profile.or(colors).or(text).or(behavior)
     }
 
     fn show_colors(&mut self, page: &mut Page) -> Option<Ask> {
@@ -312,12 +402,18 @@ impl Preferences {
     fn open(&mut self, ask: Ask, ui: &Ui) -> Dialog {
         let settings = self.settings.get();
         match ask {
+            Ask::RemoveProfile => Dialog::RemoveProfile,
+            Ask::Problem(text) => Dialog::Problem(text),
             Ask::Color(part) => {
                 let color = *part.color(&mut settings.colors());
                 Dialog::Color(part, ColorPicker::new(part.name(), color))
             }
             Ask::Choice(choice) => {
                 let (title, items, used) = match choice {
+                    Choice::Profile => {
+                        let used = self.profile_names.iter().position(|name| *name == self.profile);
+                        ("Profile", self.profile_names.clone(), used)
+                    }
                     Choice::Font => {
                         let fonts = std::iter::once(USUAL_FONT.to_owned()).chain(ui.text.monospace_fonts());
                         let fonts: Vec<String> = fonts.collect();
@@ -341,6 +437,43 @@ impl Preferences {
     fn show_dialog(&mut self, ui: &mut Ui, style: &Style) {
         let is_done = match &mut self.dialog {
             None => return,
+            Some(Dialog::Problem(text)) => {
+                let ok = Answer {
+                    label: "OK",
+                    kind: ButtonKind::Suggested,
+                    action: (),
+                };
+                let question = Question {
+                    title: "Profile",
+                    body: text,
+                    answers: &[ok],
+                };
+                question.show(ui, style).is_some()
+            }
+            Some(Dialog::RemoveProfile) => {
+                let answer = ask_to_remove(ui, style, &self.profile);
+                if answer == Some(true) {
+                    let removed = self.profiles.remove(&self.profile);
+                    if let Err(error) = removed.and_then(|()| self.use_profile(FIRST_NAME.to_owned())) {
+                        self.dialog = Some(Dialog::Problem(format!("The profile stays: {error}.")));
+                        ui.refresh();
+                        return;
+                    }
+                }
+                answer.is_some()
+            }
+            Some(Dialog::Choice(Choice::Profile, chooser)) => {
+                let event = chooser.show(ui, style);
+                if let Some(ChooserEvent::Chosen(index)) = event {
+                    let name = self.profile_names[index].clone();
+                    if let Err(error) = self.use_profile(name) {
+                        self.dialog = Some(Dialog::Problem(format!("The profile cannot be opened: {error}.")));
+                        ui.refresh();
+                        return;
+                    }
+                }
+                event.is_some()
+            }
             Some(Dialog::Color(part, picker)) => {
                 let (event, part) = (picker.show(ui, style), *part);
                 if let Some(ColorEvent::Chosen(color)) = event {
@@ -363,6 +496,7 @@ impl Preferences {
                         }
                         Choice::History => settings.history_lines = HISTORY_LINES[index],
                         Choice::Bell => settings.bell = BELLS[index].0,
+                        Choice::Profile => {}
                     });
                 }
                 event.is_some()
@@ -373,6 +507,20 @@ impl Preferences {
             ui.refresh();
         }
     }
+}
+
+fn ask_to_remove(ui: &mut Ui, style: &Style, name: &str) -> Option<bool> {
+    let title = format!("Remove the Profile “{name}”?");
+    let answer = |label, kind, action| Answer { label, kind, action };
+    let question = Question {
+        title: &title,
+        body: "Windows that use it keep their look until they close.",
+        answers: &[
+            answer("Cancel", ButtonKind::Normal, false),
+            answer("Remove", ButtonKind::Destructive, true),
+        ],
+    };
+    question.show(ui, style)
 }
 
 /// Shows a few lines the way a terminal would.
