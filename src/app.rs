@@ -53,6 +53,9 @@ enum Action {
     CloseTab,
     NextTab,
     PreviousTab,
+    MoveTabRight,
+    MoveTabLeft,
+    CloseWindow,
     Copy,
     Paste,
     SelectAll,
@@ -67,7 +70,7 @@ enum Action {
     UseProfile(usize),
 }
 
-const SHORTCUTS: [(Modifiers, Keysym, Action); 16] = [
+const SHORTCUTS: [(Modifiers, Keysym, Action); 19] = [
     (Modifiers::CTRL_SHIFT, Keysym::t, Action::NewTab),
     (Modifiers::CTRL_SHIFT, Keysym::n, Action::NewWindow),
     (Modifiers::CTRL_SHIFT, Keysym::w, Action::CloseTab),
@@ -77,6 +80,9 @@ const SHORTCUTS: [(Modifiers, Keysym, Action); 16] = [
     (Modifiers::CTRL_SHIFT, Keysym::f, Action::Find),
     (Modifiers::CTRL, Keysym::Page_Down, Action::NextTab),
     (Modifiers::CTRL, Keysym::Page_Up, Action::PreviousTab),
+    (Modifiers::CTRL_SHIFT, Keysym::Page_Down, Action::MoveTabRight),
+    (Modifiers::CTRL_SHIFT, Keysym::Page_Up, Action::MoveTabLeft),
+    (Modifiers::CTRL_SHIFT, Keysym::q, Action::CloseWindow),
     (Modifiers::CTRL, Keysym::equal, Action::ZoomIn),
     (Modifiers::CTRL_SHIFT, Keysym::plus, Action::ZoomIn),
     (Modifiers::CTRL, Keysym::minus, Action::ZoomOut),
@@ -154,6 +160,11 @@ impl Console {
         if self.selected > index || self.selected == self.tabs.len() {
             self.selected = self.selected.saturating_sub(1);
         }
+    }
+
+    fn move_tab(&mut self, place: usize) {
+        self.tabs.swap(self.selected, place);
+        self.selected = place;
     }
 
     /// Closes something, or asks first if that ends a program.
@@ -245,6 +256,11 @@ impl Console {
             }
             Action::NextTab => self.selected = (self.selected + 1) % count,
             Action::PreviousTab => self.selected = (self.selected + count - 1) % count,
+            Action::MoveTabRight => self.move_tab((self.selected + 1).min(count - 1)),
+            Action::MoveTabLeft => self.move_tab(self.selected.saturating_sub(1)),
+            Action::CloseWindow => {
+                self.try_close(Closing::Window);
+            }
             Action::Copy => copy_selection(ui, terminal),
             Action::Paste => ui.request(Request::Paste),
             Action::SelectAll => select_all(terminal),
@@ -341,6 +357,12 @@ impl Console {
     }
 
     fn content(&mut self, ui: &mut Ui, style: &Style) {
+        // Programs get Alt and a digit when there is only one tab.
+        if self.tabs.len() > 1
+            && let Some(place) = ui.tab_shortcut().filter(|place| *place < self.tabs.len())
+        {
+            self.selected = place;
+        }
         for (modifiers, key, action) in SHORTCUTS {
             while ui.shortcut(modifiers, key) {
                 self.act(action, ui);
