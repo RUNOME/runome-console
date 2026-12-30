@@ -11,6 +11,7 @@ use rlibadwaita::{
 };
 use rtk::{
     Align, Color, Point, Rect, Size, TextStyle, Weight,
+    reader::PartKind,
     window::{App, Id, Ui, Waker},
 };
 
@@ -597,8 +598,10 @@ fn scheme_cards(page: &mut Page, settings: &Settings) -> Option<usize> {
             HEIGHT,
         );
         let ui = &mut *page.ui;
-        let response = ui.control(Id::new(("scheme", scheme.name)), card);
+        let id = Id::new(("scheme", scheme.name));
+        let response = ui.control(id, card);
         let is_used = !settings.has_own_colors && settings.scheme().name == scheme.name;
+        ui.describe(id, card, PartKind::Choice(is_used), scheme.name);
         ui.canvas.fill_rounded(card, RADIUS, scheme.colors.background);
         let palette = page.style.palette;
         let (border, border_width) = if is_used {
@@ -640,7 +643,9 @@ fn swatches(page: &mut Page, name: &str, parts: &[Part], mut colors: ColorSet) -
     for (index, part) in parts.iter().enumerate() {
         let x = place.x + index as f32 * (width + GAP);
         let (swatch, label) = Rect::new(x, place.y, width, place.height).split_top(HEIGHT);
-        let response = ui.control(Id::new(("swatch", name, index)), swatch);
+        let id = Id::new(("swatch", name, index));
+        let response = ui.control(id, swatch);
+        ui.describe(id, swatch, PartKind::Button, &part.name());
         ui.canvas.fill_rounded(swatch, RADIUS, *part.color(&mut colors));
         let palette = page.style.palette;
         let border = if response.is_hovered {

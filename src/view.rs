@@ -17,6 +17,7 @@ use alacritty_terminal::{
 use rlibadwaita::widgets::{ScrollArea, Style, is_blink_on};
 use rtk::{
     Color, Point, Rect, Size, TextStyle, Weight,
+    reader::{Caret, PartKind, ReadableText},
     window::{Copied, CursorIcon, DropKind, Event, Id, PointerButton, Request, TextEvent, Ui},
 };
 
@@ -489,6 +490,10 @@ where
     }
     let cursor = content.cursor;
     let line = cursor.point.line + offset;
+    if ui.has_reader() {
+        let place = (usize::try_from(line.0).unwrap_or_default(), cursor.point.column.0);
+        describe(ui, layout, &runs, place);
+    }
     let is_blinking = screen.cursor_style().blinking && ui.input.has_focus;
     let is_visible = cursor.shape != CursorShape::Hidden && line < Line(layout.grid.lines as i32);
     if is_visible {
@@ -503,6 +508,40 @@ where
         let style = TextStyle::new(layout.font_size, text).monospace();
         ui.type_at(Id::new(SCREEN), rect, style, background);
     }
+}
+
+/// Hands the letters on the screen to screen readers.
+fn describe(ui: &mut Ui, layout: &Layout, runs: &[Run], (line, column): (usize, usize)) {
+    let mut lines = vec![String::new(); layout.grid.lines];
+    for run in runs {
+        if let Some(line) = lines.get_mut(run.line) {
+            let is_hidden = run.look.text == Color::TRANSPARENT;
+            line.push_str(&if is_hidden {
+                " ".repeat(run.columns)
+            } else {
+                run.text.clone()
+            });
+        }
+    }
+    let line = line.min(lines.len().saturating_sub(1));
+    for (number, text) in lines.iter_mut().enumerate() {
+        let needed = if number == line { column } else { 0 };
+        let shown = text.trim_end().chars().count().max(needed);
+        *text = text.chars().take(shown).collect();
+    }
+    let caret = Caret { line, letter: column };
+    let text = ReadableText {
+        lines,
+        caret,
+        anchor: caret,
+    };
+    let area = Rect::new(
+        layout.origin.x,
+        layout.origin.y,
+        layout.cell.width * layout.grid.columns as f32,
+        layout.cell.height * layout.grid.lines as f32,
+    );
+    ui.describe(Id::new(SCREEN), area, PartKind::Terminal(text), "Terminal");
 }
 
 fn draw_cursor(
