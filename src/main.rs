@@ -1,4 +1,4 @@
-//! The terminal of the RNOME desktop.
+//! The terminal of the RUNOME desktop.
 
 mod app;
 mod colors;
@@ -18,7 +18,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::{app::Console, terminal::Start};
 
-const USAGE: &str = "Usage: rnome-console [--working-directory FOLDER] [-- COMMAND [ARGUMENT]...]";
+const USAGE: &str = "Usage: runome-console [--working-directory FOLDER] [-- COMMAND [ARGUMENT]...]";
 
 /// Reads the command line, or returns what is wrong with it.
 fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Start, String> {
@@ -38,7 +38,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Start, String> {
 }
 
 fn main() -> ExitCode {
-    let filter = EnvFilter::try_from_env("RNOME_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
+    let filter = EnvFilter::try_from_env("RUNOME_LOG").unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
@@ -51,7 +51,7 @@ fn main() -> ExitCode {
         }
     };
     let options = WindowOptions {
-        app_id: "org.rnome.Console",
+        app_id: "org.runome.Console",
         size: Size::new(780.0, 520.0),
         min_size: Size::new(320.0, 200.0),
     };

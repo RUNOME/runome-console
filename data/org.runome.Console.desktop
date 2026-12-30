@@ -1,9 +1,9 @@
 [Desktop Entry]
 Name=Console
 Comment=Use the command line
-Exec=rnome-console
-TryExec=rnome-console
-Icon=org.rnome.Console
+Exec=runome-console
+TryExec=runome-console
+Icon=org.runome.Console
 Type=Application
 Categories=System;TerminalEmulator;
 Keywords=command;prompt;shell;terminal;
@@ -12,4 +12,4 @@ Actions=new-window;
 
 [Desktop Action new-window]
 Name=New Window
-Exec=rnome-console
+Exec=runome-console

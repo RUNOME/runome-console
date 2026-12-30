@@ -1,14 +1,14 @@
 #!/bin/sh
-# Installs or removes rnome-console after it was built with "cargo build --release".
+# Installs or removes runome-console after it was built with "cargo build --release".
 set -eu
 cd "$(dirname "$0")"
 built=${CARGO_TARGET_DIR:-target}/release
 # Packages set DESTDIR to collect the files in a folder.
 root=${DESTDIR:-}
 files="\
-755 $built/rnome-console /usr/bin/rnome-console
-644 data/org.rnome.Console.desktop /usr/share/applications/org.rnome.Console.desktop
-644 data/org.rnome.Console.svg /usr/share/icons/hicolor/scalable/apps/org.rnome.Console.svg"
+755 $built/runome-console /usr/bin/runome-console
+644 data/org.runome.Console.desktop /usr/share/applications/org.runome.Console.desktop
+644 data/org.runome.Console.svg /usr/share/icons/hicolor/scalable/apps/org.runome.Console.svg"
 
 case ${1:-install} in
 install)
