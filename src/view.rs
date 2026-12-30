@@ -173,6 +173,12 @@ impl View {
         terminal: &Terminal,
         has_copy_on_select: bool,
     ) -> Option<ViewEvent> {
+        if ui.is_covered() {
+            // The button came up over a menu or a question, which this view does not hear of.
+            self.is_selecting = false;
+            self.reported = None;
+            return None;
+        }
         let mode = terminal.mode();
         // Shift lets the user select text even if a program follows the pointer.
         let is_reported = mode.intersects(TermMode::MOUSE_MODE) && !ui.input.modifiers.is_shift;
@@ -181,7 +187,7 @@ impl View {
             if !is_reported {
                 ui.set_cursor(CursorIcon::Text);
             }
-            while let Some((button, at, clicks)) = ui.input.take(|event| match event {
+            while let Some((button, at, clicks)) = ui.take(|event| match event {
                 Event::Press { button, at, clicks } if area.contains(*at) => Some((*button, *at, *clicks)),
                 _ => None,
             }) {
@@ -205,7 +211,6 @@ impl View {
             self.follow_drag(ui, pointer, layout, terminal);
         }
         if ui
-            .input
             .take(|event| matches!(event, Event::Release { .. }).then_some(()))
             .is_some()
         {

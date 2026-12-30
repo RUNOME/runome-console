@@ -175,6 +175,8 @@ impl Console {
             Closing::Window => self.tabs.iter().any(is_busy),
         };
         if is_blocked {
+            // An open menu would take the first click on the question.
+            self.menu.close();
             self.closing = Some(closing);
         } else {
             self.close(closing);
