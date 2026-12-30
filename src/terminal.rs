@@ -3,7 +3,7 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
-    fs, io,
+    env, fs, io,
     os::fd::{AsFd, OwnedFd},
     path::PathBuf,
     sync::{
@@ -20,13 +20,15 @@ use alacritty_terminal::{
     term::{Config, Osc52, Term, TermMode},
     tty::{self, Options, Shell},
 };
-use rtk::window::Waker;
+use rtk::{apps::split_command, window::Waker};
 use tracing::{debug, warn};
 
-use crate::colors;
+use crate::{
+    colors::{self, ColorSet},
+    settings::Settings,
+};
 
 const DEFAULT_TITLE: &str = "Console";
-const HISTORY_LINES: usize = 10_000;
 
 /// Passes on what the shell does and wakes the window.
 #[derive(Clone)]
@@ -77,6 +79,32 @@ pub struct Start {
     pub folder: Option<PathBuf>,
 }
 
+impl Start {
+    /// Returns the program to start, or nothing for the shell of the user.
+    fn shell(self, settings: &Settings) -> Option<Shell> {
+        let usual = || split_command(&settings.command);
+        let words = if self.command.is_empty() { usual() } else { self.command };
+        let mut words = words.into_iter();
+        if let Some(program) = words.next() {
+            return Some(Shell::new(program, words.collect()));
+        }
+        let program = env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+        settings
+            .is_login_shell
+            .then(|| Shell::new(program, vec!["-l".to_owned()]))
+    }
+}
+
+fn config(settings: &Settings) -> Config {
+    Config {
+        scrolling_history: settings.history_lines,
+        default_cursor_style: settings.cursor_style(),
+        // Programs must not change what the user copied.
+        osc52: Osc52::Disabled,
+        ..Config::default()
+    }
+}
+
 pub struct Terminal {
     pub screen: Arc<FairMutex<Term<Listener>>>,
     input: EventLoopSender,
@@ -90,7 +118,7 @@ pub struct Terminal {
 }
 
 impl Terminal {
-    pub fn start(start: Start, waker: Waker) -> io::Result<Self> {
+    pub fn start(start: Start, settings: &Settings, waker: Waker) -> io::Result<Self> {
         const FIRST_SIZE: GridSize = GridSize { columns: 80, lines: 24 };
         let size = WindowSize {
             num_lines: FIRST_SIZE.lines as u16,
@@ -100,19 +128,11 @@ impl Terminal {
         };
         let (events, received) = channel();
         let listener = Listener { events, waker };
-        let config = Config {
-            scrolling_history: HISTORY_LINES,
-            // Programs must not change what the user copied.
-            osc52: Osc52::Disabled,
-            ..Config::default()
-        };
-        let screen = Term::new(config, &FIRST_SIZE, listener.clone());
+        let screen = Term::new(config(settings), &FIRST_SIZE, listener.clone());
         let screen = Arc::new(FairMutex::new(screen));
-        let mut command = start.command.into_iter();
-        let shell = command.next().map(|program| Shell::new(program, command.collect()));
         let options = Options {
-            shell,
-            working_directory: start.folder,
+            working_directory: start.folder.clone(),
+            shell: start.shell(settings),
             drain_on_exit: true,
             env: HashMap::from([
                 ("TERM".to_owned(), "xterm-256color".to_owned()),
@@ -135,6 +155,11 @@ impl Terminal {
             device,
             is_running: true,
         })
+    }
+
+    /// Uses changed settings without a restart.
+    pub fn use_settings(&self, settings: &Settings) {
+        self.screen.lock().set_options(config(settings));
     }
 
     pub fn title(&self) -> &str {
@@ -187,27 +212,29 @@ impl Terminal {
         }
     }
 
-    /// Takes in what the shell did since the last call.
-    pub fn follow(&mut self) {
+    /// Takes in what the shell did since the last call and returns whether a program rang the bell.
+    pub fn follow(&mut self, colors: &ColorSet) -> bool {
+        let mut has_rung = false;
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Title(title) => self.title = title,
                 Event::ResetTitle => DEFAULT_TITLE.clone_into(&mut self.title),
                 Event::PtyWrite(text) => self.write(text.into_bytes()),
                 Event::ColorRequest(index, answer) => {
-                    let color = colors::by_index(index, self.screen.lock().colors());
+                    let color = colors.by_index(index, self.screen.lock().colors());
                     self.write(answer(colors::to_rgb(color)).into_bytes());
                 }
                 Event::TextAreaSizeRequest(answer) => self.write(answer(self.size).into_bytes()),
                 Event::Exit | Event::ChildExit(_) => self.is_running = false,
+                Event::Bell => has_rung = true,
                 Event::Wakeup
-                | Event::Bell
                 | Event::MouseCursorDirty
                 | Event::CursorBlinkingChange
                 | Event::ClipboardStore(..)
                 | Event::ClipboardLoad(..) => {}
             }
         }
+        has_rung
     }
 
     /// Returns the folder the shell is in.
@@ -235,5 +262,26 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.send(Msg::Shutdown);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_for_one_window_wins_over_the_usual_one() {
+        let usual = Settings {
+            command: "fish --private".to_owned(),
+            ..Settings::default()
+        };
+        let shell = |command: &[&str], settings: &Settings| {
+            let command = command.iter().map(|word| (*word).to_owned()).collect();
+            Start { command, folder: None }.shell(settings)
+        };
+        let program = |name: &str, argument: &str| Some(Shell::new(name.to_owned(), vec![argument.to_owned()]));
+        assert_eq!(shell(&["ls", "-l"], &usual), program("ls", "-l"));
+        assert_eq!(shell(&[], &usual), program("fish", "--private"));
+        assert_eq!(shell(&[], &Settings::default()), None);
     }
 }

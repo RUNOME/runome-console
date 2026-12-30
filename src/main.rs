@@ -3,7 +3,10 @@
 mod app;
 mod colors;
 mod keys;
+mod preferences;
+mod schemes;
 mod search;
+mod settings;
 mod terminal;
 mod view;
 
@@ -11,14 +14,18 @@ use std::{env, path::PathBuf, process::ExitCode};
 
 use rtk::{
     Size,
-    window::{WindowOptions, run},
+    window::{WindowError, WindowOptions, run},
 };
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
-use crate::{app::Console, terminal::Start};
+use crate::{app::Console, preferences::Preferences, terminal::Start};
 
-const USAGE: &str = "Usage: runome-console [--working-directory FOLDER] [-- COMMAND [ARGUMENT]...]";
+pub const PREFERENCES_ARGUMENT: &str = "--preferences";
+const USAGE: &str = "Usage: runome-console [--working-directory FOLDER] [-- COMMAND [ARGUMENT]...]\n       runome-console --preferences";
+
+const TERMINAL_SIZE: Size = Size::new(780.0, 520.0);
+const PREFERENCES_SIZE: Size = Size::new(640.0, 720.0);
 
 /// Reads the command line, or returns what is wrong with it.
 fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Start, String> {
@@ -43,19 +50,30 @@ fn main() -> ExitCode {
         .with_env_filter(filter)
         .with_writer(std::io::stderr)
         .init();
-    let start = match parse(env::args().skip(1)) {
+    let arguments: Vec<String> = env::args().skip(1).collect();
+    if arguments == [PREFERENCES_ARGUMENT] {
+        return finish(run(options(PREFERENCES_SIZE), Preferences::new));
+    }
+    let start = match parse(arguments) {
         Ok(start) => start,
         Err(problem) => {
             eprintln!("{problem}\n{USAGE}");
             return ExitCode::FAILURE;
         }
     };
-    let options = WindowOptions {
+    finish(run(options(TERMINAL_SIZE), |waker| Console::new(waker, start)))
+}
+
+fn options(size: Size) -> WindowOptions {
+    WindowOptions {
         app_id: "org.runome.Console",
-        size: Size::new(780.0, 520.0),
+        size,
         min_size: Size::new(320.0, 200.0),
-    };
-    match run(options, |waker| Console::new(waker, start)) {
+    }
+}
+
+fn finish(result: Result<(), WindowError>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             error!(%error, "The console could not open");

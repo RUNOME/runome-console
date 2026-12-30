@@ -1,6 +1,11 @@
 //! The window with its tabs, menus and shortcuts.
 
-use std::{env, io, process::Command, thread};
+use std::{
+    env, io,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
 
 use rlibadwaita::{
     ColorScheme,
@@ -15,16 +20,22 @@ use rtk::{
 use tracing::error;
 
 use crate::{
-    colors,
+    PREFERENCES_ARGUMENT,
     search::{Search, find},
+    settings::{Bell, SettingsFile, share},
     terminal::{Start, Terminal},
-    view::{self, View, ViewEvent, copy_selection, select_all, selected_text},
+    view::{self, Appearance, View, ViewEvent, copy_selection, select_all, selected_text},
 };
 
-const FONT_SIZE: f32 = 14.5;
 const ZOOM_STEP: f32 = 1.1;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 4.0;
+/// Colors that are brighter get dark text in the bars of the window.
+const LIGHT_BACKGROUND: f32 = 0.5;
+const FLASH_TIME: Duration = Duration::from_millis(150);
+/// A program that rings all the time is not heard more often than this.
+const BELL_GAP: Duration = Duration::from_millis(300);
+const BELL_SOUND: &str = "/usr/share/sounds/freedesktop/stereo/bell.oga";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuKind {
@@ -47,9 +58,10 @@ enum Action {
     ZoomOut,
     ZoomReset,
     Fullscreen,
+    Preferences,
 }
 
-const SHORTCUTS: [(Modifiers, Keysym, Action); 15] = [
+const SHORTCUTS: [(Modifiers, Keysym, Action); 16] = [
     (Modifiers::CTRL_SHIFT, Keysym::t, Action::NewTab),
     (Modifiers::CTRL_SHIFT, Keysym::n, Action::NewWindow),
     (Modifiers::CTRL_SHIFT, Keysym::w, Action::CloseTab),
@@ -65,6 +77,7 @@ const SHORTCUTS: [(Modifiers, Keysym, Action); 15] = [
     (Modifiers::CTRL, Keysym::_0, Action::ZoomReset),
     (Modifiers::NONE, Keysym::F11, Action::Fullscreen),
     (Modifiers::SHIFT, Keysym::Insert, Action::Paste),
+    (Modifiers::CTRL, Keysym::comma, Action::Preferences),
 ];
 
 /// What the user wanted to close while a program still ran in it.
@@ -81,7 +94,8 @@ struct Tab {
 
 pub struct Console {
     waker: Waker,
-    style: Style,
+    settings: SettingsFile,
+    rung_at: Option<Instant>,
     tabs: Vec<Tab>,
     selected: usize,
     zoom: f32,
@@ -94,7 +108,8 @@ pub struct Console {
 impl Console {
     pub fn new(waker: Waker, start: Start) -> io::Result<Self> {
         let mut console = Self {
-            style: Style::new(ColorScheme::Dark),
+            settings: SettingsFile::open(waker.clone())?,
+            rung_at: None,
             waker,
             tabs: Vec::new(),
             selected: 0,
@@ -109,7 +124,7 @@ impl Console {
     }
 
     fn open_tab(&mut self, start: Start) -> io::Result<()> {
-        let terminal = Terminal::start(start, self.waker.clone())?;
+        let terminal = Terminal::start(start, self.settings.get(), self.waker.clone())?;
         self.tabs.push(Tab {
             terminal,
             view: View::default(),
@@ -149,22 +164,49 @@ impl Console {
 
     fn new_window(&self) {
         let folder = self.tabs[self.selected].terminal.folder();
-        let mut command = env::current_exe().map(Command::new);
-        if let (Ok(command), Some(folder)) = (&mut command, folder) {
-            command.current_dir(folder);
-        }
-        match command.and_then(|mut command| command.spawn()) {
-            Ok(mut child) => {
-                // Waiting for the other window keeps no dead process behind.
-                let waiting = thread::Builder::new()
-                    .name("window".to_owned())
-                    .spawn(move || child.wait());
-                if let Err(error) = waiting {
-                    error!(%error, "Could not follow the new window");
-                }
+        open_window(|command| {
+            if let Some(folder) = folder {
+                command.current_dir(folder);
             }
-            Err(error) => error!(%error, "Could not open a new window"),
+        });
+    }
+
+    /// Makes a program that wants attention heard or seen, as the user likes it.
+    fn ring(&mut self) {
+        let now = Instant::now();
+        let is_recent = self.rung_at.is_some_and(|rung_at| now - rung_at < BELL_GAP);
+        if is_recent || self.settings.get().bell == Bell::Nothing {
+            return;
         }
+        self.rung_at = Some(now);
+        if self.settings.get().bell == Bell::Sound {
+            start_program(Command::new("pw-play").arg(BELL_SOUND));
+        }
+    }
+
+    /// Lights up the window for a moment after the bell.
+    fn flash(&self, ui: &mut Ui) {
+        const FLASH_OPACITY: f32 = 0.25;
+        let is_wanted = self.settings.get().bell == Bell::Flash;
+        let Some(rung_at) = self.rung_at.filter(|_| is_wanted) else {
+            return;
+        };
+        let age = ui.input.now.saturating_duration_since(rung_at);
+        if age < FLASH_TIME {
+            ui.canvas.fill(ui.area, Color::WHITE.with_opacity(FLASH_OPACITY));
+            ui.redraw_after(FLASH_TIME - age);
+        }
+    }
+
+    /// Returns light text for dark colors and dark text for light ones.
+    fn style(&self) -> Style {
+        let is_light = self.settings.get().colors().background.brightness() > LIGHT_BACKGROUND;
+        let scheme = if is_light {
+            ColorScheme::Light
+        } else {
+            ColorScheme::Dark
+        };
+        Style::new(scheme)
     }
 
     fn act(&mut self, action: Action, ui: &mut Ui) {
@@ -197,6 +239,9 @@ impl Console {
             Action::ZoomOut => self.zoom = (self.zoom / ZOOM_STEP).max(MIN_ZOOM),
             Action::ZoomReset => self.zoom = 1.0,
             Action::Fullscreen => ui.request(Request::ToggleFullscreen),
+            Action::Preferences => open_window(|command| {
+                command.arg(PREFERENCES_ARGUMENT);
+            }),
         }
         ui.refresh();
     }
@@ -279,7 +324,13 @@ impl Console {
         }
         rest = self.find_bar(ui, style, rest);
         let Tab { terminal, view } = &mut self.tabs[self.selected];
-        let event = view.show(ui, style, rest, terminal, FONT_SIZE * self.zoom);
+        let settings = self.settings.get();
+        let appearance = Appearance {
+            settings,
+            colors: &settings.colors(),
+            font_size: settings.font_size as f32 * self.zoom,
+        };
+        let event = view.show(ui, style, rest, terminal, appearance);
         if let Some(ViewEvent::OpenMenu(at)) = event {
             self.menu.open(MenuKind::Text, at);
             ui.refresh();
@@ -302,6 +353,8 @@ impl Console {
                 MenuItem::new("Normal Size", "Ctrl+0", Action::ZoomReset),
                 MenuItem::Line,
                 MenuItem::new("Full Screen", "F11", Action::Fullscreen),
+                MenuItem::Line,
+                MenuItem::new("Preferences", "Ctrl+,", Action::Preferences),
             ],
             MenuKind::Text => vec![
                 MenuItem::new("Copy", "Ctrl+Shift+C", Action::Copy).enabled_if(has_selection),
@@ -309,6 +362,8 @@ impl Console {
                 MenuItem::new("Select All", "Ctrl+Shift+A", Action::SelectAll),
                 MenuItem::Line,
                 MenuItem::new("Find", "Ctrl+Shift+F", Action::Find),
+                MenuItem::Line,
+                MenuItem::new("Preferences", "Ctrl+,", Action::Preferences),
             ],
         };
         if let Some(action) = self.menu.show(ui, style, &items) {
@@ -348,6 +403,33 @@ impl Console {
     }
 }
 
+/// Starts a program and forgets it.
+fn start_program(command: &mut Command) {
+    match command.spawn() {
+        Ok(mut child) => {
+            // Waiting for it keeps no dead process behind.
+            let waiting = thread::Builder::new()
+                .name("program".to_owned())
+                .spawn(move || child.wait());
+            if let Err(error) = waiting {
+                error!(%error, "Could not follow a started program");
+            }
+        }
+        Err(error) => error!(%error, program = ?command.get_program(), "Could not start a program"),
+    }
+}
+
+/// Opens another window of this program.
+fn open_window(prepare: impl FnOnce(&mut Command)) {
+    match env::current_exe().map(Command::new) {
+        Ok(mut command) => {
+            prepare(&mut command);
+            start_program(&mut command);
+        }
+        Err(error) => error!(%error, "Could not find this program to open a new window"),
+    }
+}
+
 impl App for Console {
     fn title(&self) -> String {
         let tab = self.tabs.get(self.selected);
@@ -355,14 +437,19 @@ impl App for Console {
     }
 
     fn background(&self) -> Color {
-        colors::BACKGROUND
+        let settings = self.settings.get();
+        settings
+            .colors()
+            .background
+            .with_opacity(share(settings.opacity_percent))
     }
 
     fn show(&mut self, ui: &mut Ui) {
         if self.tabs.is_empty() {
             return;
         }
-        let style = self.style;
+        let style = self.style();
+        ui.text.set_monospace(&self.settings.get().font);
         let is_covered = self.menu.is_open() || self.closing.is_some();
         // Header buttons do not keep the keyboard, because Enter and Space belong to the shell.
         if !is_covered && !self.finder.has_focus(ui) {
@@ -372,6 +459,7 @@ impl App for Console {
         if !self.tabs.is_empty() {
             self.show_menu(ui, &style);
         }
+        self.flash(ui);
         if let Some(closing) = self.closing {
             self.ask(ui, &style, closing);
         }
@@ -381,14 +469,24 @@ impl App for Console {
     }
 
     fn is_running(&mut self) -> bool {
+        if self.settings.follow() {
+            for tab in &self.tabs {
+                tab.terminal.use_settings(self.settings.get());
+            }
+        }
+        let colors = self.settings.get().colors();
+        let mut has_rung = false;
         for index in (0..self.tabs.len()).rev() {
             let terminal = &mut self.tabs[index].terminal;
-            terminal.follow();
+            has_rung |= terminal.follow(&colors);
             if !terminal.is_running() {
                 // The number of the tab in the question may mean another tab now.
                 self.closing = None;
                 self.close_tab(index);
             }
+        }
+        if has_rung {
+            self.ring();
         }
         !self.tabs.is_empty()
     }

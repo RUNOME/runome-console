@@ -5,75 +5,130 @@ use alacritty_terminal::{
     vte::ansi::{Color as TermColor, NamedColor, Rgb},
 };
 use rtk::Color;
+use serde::{Deserialize, Serialize};
 
-/// The eight basic colors and their bright versions.
-const BASIC: [u32; 16] = [
-    0x24_1f_31, 0xc0_1c_28, 0x2e_c2_7e, 0xf5_c2_11, 0x1e_78_e4, 0x98_41_bb, 0x0a_b9_dc, 0xc0_bf_bc, 0x5e_5c_65,
-    0xed_33_3b, 0x57_e3_89, 0xf8_e4_5c, 0x51_a1_ff, 0xc0_61_cb, 0x4f_d2_fd, 0xf6_f5_f4,
-];
-/// The terminal stays dark when the desktop is light.
-pub const BACKGROUND: Color = Color::from_rgb(0x1d_1d_20);
-pub const FOREGROUND: Color = Color::WHITE;
+/// How many colors have a name, half of which are the bright versions of the others.
+pub const BASIC_COUNT: usize = 16;
 const DIM_OPACITY: f32 = 0.6;
-const FIRST_CUBE_COLOR: usize = 16;
 const FIRST_GRAY: usize = 232;
 const COLOR_COUNT: usize = 256;
 
-/// Returns one of the 256 colors every terminal has, the last of which are a cube and grays.
-fn numbered(index: usize) -> Color {
-    const CUBE_SIDE: usize = 6;
-    const CUBE_START: usize = 55;
-    const CUBE_STEP: usize = 40;
-    const GRAY_START: usize = 8;
-    const GRAY_STEP: usize = 10;
-    if let Some(color) = BASIC.get(index) {
-        return Color::from_rgb(*color);
-    }
-    if index >= FIRST_GRAY {
-        let gray = (GRAY_START + (index - FIRST_GRAY) * GRAY_STEP) as u8;
-        return Color::from_channels(gray, gray, gray, u8::MAX);
-    }
-    let place = index - FIRST_CUBE_COLOR;
-    let channel = |step: usize| {
-        if step == 0 {
-            0
-        } else {
-            (CUBE_START + step * CUBE_STEP) as u8
+/// Everything about a terminal that can have its own color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "Codes", into = "Codes")]
+pub struct ColorSet {
+    pub text: Color,
+    pub background: Color,
+    pub cursor: Color,
+    /// The eight basic colors and their bright versions.
+    pub basic: [Color; BASIC_COUNT],
+}
+
+/// Colors as they are written in the settings.
+#[derive(Serialize, Deserialize)]
+struct Codes {
+    text: String,
+    background: String,
+    cursor: String,
+    basic: Vec<String>,
+}
+
+impl From<ColorSet> for Codes {
+    fn from(colors: ColorSet) -> Self {
+        Self {
+            text: colors.text.to_hex(),
+            background: colors.background.to_hex(),
+            cursor: colors.cursor.to_hex(),
+            basic: colors.basic.map(Color::to_hex).to_vec(),
         }
-    };
-    Color::from_channels(
-        channel(place / (CUBE_SIDE * CUBE_SIDE)),
-        channel(place / CUBE_SIDE % CUBE_SIDE),
-        channel(place % CUBE_SIDE),
-        u8::MAX,
-    )
-}
-
-fn from_rgb(color: Rgb) -> Color {
-    Color::from_channels(color.r, color.g, color.b, u8::MAX)
-}
-
-/// Returns a color by its number, where programs can have changed it.
-pub fn by_index(index: usize, changed: &Colors) -> Color {
-    if let Some(color) = changed[index] {
-        return from_rgb(color);
-    }
-    let is_dim = |color: usize| (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&color);
-    match index {
-        _ if index < COLOR_COUNT => numbered(index),
-        _ if index == NamedColor::Background as usize => BACKGROUND,
-        _ if index == NamedColor::DimForeground as usize => FOREGROUND.with_opacity(DIM_OPACITY),
-        _ if is_dim(index) => numbered(index - NamedColor::DimBlack as usize).with_opacity(DIM_OPACITY),
-        _ => FOREGROUND,
     }
 }
 
-pub fn resolve(color: TermColor, changed: &Colors) -> Color {
+impl TryFrom<Codes> for ColorSet {
+    type Error = String;
+
+    fn try_from(codes: Codes) -> Result<Self, String> {
+        let read = |code: &String| Color::from_hex(code).ok_or_else(|| format!("{code} is not a color like #B7410E"));
+        let basic: Vec<Color> = codes.basic.iter().map(read).collect::<Result<_, _>>()?;
+        Ok(Self {
+            text: read(&codes.text)?,
+            background: read(&codes.background)?,
+            cursor: read(&codes.cursor)?,
+            basic: basic
+                .try_into()
+                .map_err(|_| format!("there must be {BASIC_COUNT} basic colors"))?,
+        })
+    }
+}
+
+impl ColorSet {
+    /// Returns one of the 256 colors every terminal has, the last of which are a cube and grays.
+    fn numbered(&self, index: usize) -> Color {
+        const CUBE_SIDE: usize = 6;
+        const CUBE_START: usize = 55;
+        const CUBE_STEP: usize = 40;
+        const GRAY_START: usize = 8;
+        const GRAY_STEP: usize = 10;
+        if let Some(color) = self.basic.get(index) {
+            return *color;
+        }
+        if index >= FIRST_GRAY {
+            let gray = (GRAY_START + (index - FIRST_GRAY) * GRAY_STEP) as u8;
+            return Color::from_channels(gray, gray, gray, u8::MAX);
+        }
+        let place = index - BASIC_COUNT;
+        let channel = |step: usize| {
+            if step == 0 {
+                0
+            } else {
+                (CUBE_START + step * CUBE_STEP) as u8
+            }
+        };
+        Color::from_channels(
+            channel(place / (CUBE_SIDE * CUBE_SIDE)),
+            channel(place / CUBE_SIDE % CUBE_SIDE),
+            channel(place % CUBE_SIDE),
+            u8::MAX,
+        )
+    }
+
+    /// Returns a color by its number, where programs can have changed it.
+    pub fn by_index(&self, index: usize, changed: &Colors) -> Color {
+        if let Some(color) = changed[index] {
+            return from_rgb(color);
+        }
+        let is_dim = |color: usize| (NamedColor::DimBlack as usize..=NamedColor::DimWhite as usize).contains(&color);
+        match index {
+            _ if index < COLOR_COUNT => self.numbered(index),
+            _ if index == NamedColor::Background as usize => self.background,
+            _ if index == NamedColor::Cursor as usize => self.cursor,
+            _ if index == NamedColor::DimForeground as usize => dimmed(self.text),
+            _ if is_dim(index) => dimmed(self.numbered(index - NamedColor::DimBlack as usize)),
+            _ => self.text,
+        }
+    }
+
+    pub fn resolve(&self, color: TermColor, changed: &Colors) -> Color {
+        match color {
+            TermColor::Named(name) => self.by_index(name as usize, changed),
+            TermColor::Indexed(index) => self.by_index(usize::from(index), changed),
+            TermColor::Spec(color) => from_rgb(color),
+        }
+    }
+}
+
+/// Returns the bright version of a basic color, and other colors as they are.
+pub fn brighter(color: TermColor) -> TermColor {
+    const BRIGHT_STEP: u8 = 8;
     match color {
-        TermColor::Named(name) => by_index(name as usize, changed),
-        TermColor::Indexed(index) => by_index(usize::from(index), changed),
-        TermColor::Spec(color) => from_rgb(color),
+        TermColor::Named(name) => TermColor::Named(name.to_bright()),
+        TermColor::Indexed(index) if index < BRIGHT_STEP => TermColor::Indexed(index + BRIGHT_STEP),
+        _ => color,
     }
+}
+
+pub fn from_rgb(color: Rgb) -> Color {
+    Color::from_channels(color.r, color.g, color.b, u8::MAX)
 }
 
 pub fn dimmed(color: Color) -> Color {
@@ -91,21 +146,27 @@ pub fn to_rgb(color: Color) -> Rgb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schemes::SCHEMES;
 
     #[test]
     fn the_cube_and_the_grays_match_other_terminals() {
-        assert_eq!(numbered(16), Color::BLACK);
-        assert_eq!(numbered(231), Color::WHITE);
-        assert_eq!(numbered(208), Color::from_rgb(0xff_87_00));
-        assert_eq!(numbered(232), Color::from_rgb(0x08_08_08));
-        assert_eq!(numbered(255), Color::from_rgb(0xee_ee_ee));
+        let colors = SCHEMES[0].colors;
+        assert_eq!(colors.numbered(16), Color::BLACK);
+        assert_eq!(colors.numbered(231), Color::WHITE);
+        assert_eq!(colors.numbered(208), Color::from_rgb(0xff_87_00));
+        assert_eq!(colors.numbered(232), Color::from_rgb(0x08_08_08));
+        assert_eq!(colors.numbered(255), Color::from_rgb(0xee_ee_ee));
     }
 
     #[test]
-    fn the_terminal_is_light_text_on_a_dark_background() {
-        let color = |name| resolve(TermColor::Named(name), &Colors::default());
-        assert_eq!(color(NamedColor::Background), BACKGROUND);
-        assert_eq!(color(NamedColor::Foreground), Color::WHITE);
-        assert_eq!(color(NamedColor::Cursor), Color::WHITE);
+    fn names_stand_for_the_colors_of_the_set() {
+        let colors = SCHEMES[1].colors;
+        let color = |name| colors.resolve(TermColor::Named(name), &Colors::default());
+        assert_eq!(color(NamedColor::Background), colors.background);
+        assert_eq!(color(NamedColor::Foreground), colors.text);
+        assert_eq!(color(NamedColor::Cursor), colors.cursor);
+        assert_eq!(color(NamedColor::Red), colors.basic[1]);
+        let bright = colors.resolve(brighter(TermColor::Indexed(1)), &Colors::default());
+        assert_eq!(bright, colors.basic[9]);
     }
 }

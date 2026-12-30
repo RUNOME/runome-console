@@ -11,7 +11,9 @@ alacritty_terminal = "0.26"
 regex-syntax = "0.8.12"
 rlibadwaita = { path = "../rlibadwaita", features = ["widgets"] }
 rtk = { path = "../rtk", features = ["window"] }
-rustix = { version = "1", features = ["termios"] }
+rustix = { version = "1", features = ["fs", "termios"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["env-filter", "fmt"] }
 
