@@ -35,6 +35,7 @@ struct Arguments {
     /// The name of a set of preferences, or nothing for the usual one.
     profile: Option<String>,
     is_preferences: bool,
+    is_help: bool,
 }
 
 /// Reads the command line, or returns what is wrong with it.
@@ -51,6 +52,7 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Arguments, Strin
                 wanted.profile = Some(arguments.next().ok_or("--profile needs a name")?);
             }
             PREFERENCES_ARGUMENT => wanted.is_preferences = true,
+            "--help" => wanted.is_help = true,
             "--" | "-e" => wanted.start.command = arguments.by_ref().collect(),
             _ => return Err(format!("unknown argument {argument}")),
         }
@@ -71,6 +73,10 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if arguments.is_help {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
     let (profiles, profile) = match choose_profile(arguments.profile) {
         Ok(chosen) => chosen,
         Err(problem) => {
