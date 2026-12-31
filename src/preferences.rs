@@ -182,7 +182,7 @@ impl Preferences {
             subtitle: "Everything below belongs to this profile",
             ..row("Profile")
         };
-        if page.choice(used, &self.profile) {
+        if page.drop_down(used, &self.profile) {
             return Some(Ask::Choice(Choice::Profile));
         }
         let mut result = Ok(());
@@ -346,11 +346,11 @@ impl Preferences {
         let settings = self.settings.get().clone();
         page.group("Behavior", 3);
         let mut ask = None;
-        if page.choice(row("History"), &history_text(settings.history_lines)) {
+        if page.drop_down(row("History"), &history_text(settings.history_lines)) {
             ask = Some(Ask::Choice(Choice::History));
         }
         let bell = BELLS.iter().find(|(bell, _)| *bell == settings.bell);
-        if page.choice(row("Bell"), bell.map_or("", |(_, name)| name)) {
+        if page.drop_down(row("Bell"), bell.map_or("", |(_, name)| name)) {
             ask = Some(Ask::Choice(Choice::Bell));
         }
         let copying = RowContent {
@@ -430,7 +430,11 @@ impl Preferences {
                         ("Bell", BELLS.map(|(_, name)| name.to_owned()).to_vec(), used)
                     }
                 };
-                Dialog::Choice(choice, Chooser::new(title, items, used))
+                let chooser = Chooser::new(title, items, used);
+                // The fonts are many, so they are searched in a dialog.
+                let is_searched = matches!(choice, Choice::Font);
+                let chooser = if is_searched { chooser } else { chooser.at_control(ui) };
+                Dialog::Choice(choice, chooser)
             }
         }
     }
