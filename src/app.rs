@@ -29,6 +29,7 @@ use crate::{
 };
 
 const ZOOM_STEP: f32 = 1.1;
+const PERCENT: f32 = 100.0;
 const MIN_ZOOM: f32 = 0.5;
 const MAX_ZOOM: f32 = 4.0;
 /// Colors that are brighter get dark text in the bars of the window.
@@ -474,10 +475,9 @@ impl Console {
         };
         let items = match kind {
             MenuKind::Main => vec![
-                MenuItem::Steps {
-                    label: "Zoom",
-                    less: Some(Action::ZoomOut),
-                    more: Some(Action::ZoomIn),
+                MenuItem::Zoom {
+                    percent: (self.zoom * PERCENT).round() as u32,
+                    actions: [Action::ZoomOut, Action::ZoomReset, Action::ZoomIn],
                 },
                 MenuItem::Line,
                 MenuItem::new("New Window", "Ctrl+Shift+N", Action::NewWindow),
