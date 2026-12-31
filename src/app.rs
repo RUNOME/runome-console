@@ -3,19 +3,19 @@
 use std::{
     env, io,
     process::Command,
-    thread,
     time::{Duration, Instant},
 };
 
 use rlibadwaita::{
     ColorScheme,
     widgets::{
-        Answer, ButtonKind, FindEvent, FindField, HeaderBar, Menu, MenuItem, Question, Style, TabAction, tab_bar,
+        About, AboutSheet, Answer, ButtonKind, FindEvent, FindField, HeaderBar, Menu, MenuItem, Question,
+        ShortcutGroup, ShortcutSheet, Style, TabAction, symbol_button, tab_bar,
     },
 };
 use rtk::{
-    Color, Point, Rect,
-    window::{App, Keysym, Modifiers, Request, Ui, Waker},
+    Color, Rect, apps,
+    window::{App, Id, Keysym, Modifiers, Request, Ui, Waker},
 };
 use tracing::error;
 
@@ -42,8 +42,6 @@ const BELL_SOUND: &str = "/usr/share/sounds/freedesktop/stereo/bell.oga";
 enum MenuKind {
     Main,
     Text,
-    /// The sets of preferences.
-    Profiles,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,12 +63,14 @@ enum Action {
     ZoomReset,
     Fullscreen,
     Preferences,
-    ShowProfiles,
+    Shortcuts,
+    About,
+    ShowMenu,
     /// Uses the profile at this place of the list.
     UseProfile(usize),
 }
 
-const SHORTCUTS: [(Modifiers, Keysym, Action); 19] = [
+const SHORTCUTS: [(Modifiers, Keysym, Action); 21] = [
     (Modifiers::CTRL_SHIFT, Keysym::t, Action::NewTab),
     (Modifiers::CTRL_SHIFT, Keysym::n, Action::NewWindow),
     (Modifiers::CTRL_SHIFT, Keysym::w, Action::CloseTab),
@@ -90,7 +90,53 @@ const SHORTCUTS: [(Modifiers, Keysym, Action); 19] = [
     (Modifiers::NONE, Keysym::F11, Action::Fullscreen),
     (Modifiers::SHIFT, Keysym::Insert, Action::Paste),
     (Modifiers::CTRL, Keysym::comma, Action::Preferences),
+    (Modifiers::CTRL_SHIFT, Keysym::question, Action::Shortcuts),
+    (Modifiers::SHIFT, Keysym::F10, Action::ShowMenu),
 ];
+
+/// The shortcuts as the user reads them.
+const SHORTCUT_GROUPS: &[ShortcutGroup] = &[
+    (
+        "Text",
+        &[
+            ("Copy", "Ctrl+Shift+C"),
+            ("Paste", "Ctrl+Shift+V"),
+            ("Select All", "Ctrl+Shift+A"),
+            ("Find", "Ctrl+Shift+F"),
+        ],
+    ),
+    (
+        "Tabs",
+        &[
+            ("New Tab", "Ctrl+Shift+T"),
+            ("Close Tab", "Ctrl+Shift+W"),
+            ("Next Tab", "Ctrl+Page Down"),
+            ("Previous Tab", "Ctrl+Page Up"),
+            ("Go to Tab 1–9", "Alt+1–9"),
+            ("Move Tab", "Ctrl+Shift+Page Up/Down"),
+        ],
+    ),
+    (
+        "Window",
+        &[
+            ("New Window", "Ctrl+Shift+N"),
+            ("Close Window", "Ctrl+Shift+Q"),
+            ("Zoom In", "Ctrl++"),
+            ("Zoom Out", "Ctrl+-"),
+            ("Reset Zoom", "Ctrl+0"),
+            ("Full Screen", "F11"),
+            ("Main Menu", "Shift+F10"),
+            ("Preferences", "Ctrl+,"),
+            ("Keyboard Shortcuts", "Ctrl+Shift+?"),
+        ],
+    ),
+];
+
+/// A dialog that only has to be closed.
+enum Sheet {
+    Shortcuts(ShortcutSheet),
+    About(AboutSheet),
+}
 
 /// What the user wanted to close while a program still ran in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,12 +158,14 @@ pub struct Console {
     profile: String,
     /// The names in the menu while it is open.
     profile_names: Vec<String>,
-    menu_at: Point,
+    /// Where the button of the main menu is.
+    main_button: Rect,
     rung_at: Option<Instant>,
     tabs: Vec<Tab>,
     selected: usize,
     zoom: f32,
     menu: Menu<MenuKind>,
+    sheet: Option<Sheet>,
     closing: Option<Closing>,
     finder: FindField,
     is_finding: bool,
@@ -130,7 +178,8 @@ impl Console {
             profiles,
             profile,
             profile_names: Vec::new(),
-            menu_at: Point::default(),
+            main_button: Rect::default(),
+            sheet: None,
             rung_at: None,
             waker,
             tabs: Vec::new(),
@@ -277,16 +326,23 @@ impl Console {
             Action::Preferences => open_window(|command| {
                 command.args([PREFERENCES_ARGUMENT, PROFILE_ARGUMENT, &self.profile]);
             }),
-            Action::ShowProfiles => match self.profiles.names() {
-                Ok(names) => {
-                    self.profile_names = names;
-                    self.menu.open(MenuKind::Profiles, self.menu_at);
-                }
-                Err(error) => error!(%error, "The profiles cannot be listed"),
-            },
+            Action::Shortcuts => self.sheet = Some(Sheet::Shortcuts(ShortcutSheet::default())),
+            Action::About => self.sheet = Some(Sheet::About(AboutSheet::default())),
+            Action::ShowMenu => {
+                self.list_profiles();
+                self.menu.toggle_below(MenuKind::Main, self.main_button);
+            }
             Action::UseProfile(index) => self.use_profile(index),
         }
         ui.refresh();
+    }
+
+    /// Reads the names of the profiles for the menu that opens.
+    fn list_profiles(&mut self) {
+        match self.profiles.names() {
+            Ok(names) => self.profile_names = names,
+            Err(error) => error!(%error, "The profiles cannot be listed"),
+        }
     }
 
     /// Gives all tabs of the window other preferences.
@@ -312,11 +368,10 @@ impl Console {
         if header.start_button(ui, style, "new-tab", "tab-new-symbolic").is_clicked {
             self.act(Action::NewTab, ui);
         }
-        let menu = header.end_button(ui, style, "menu", "open-menu-symbolic");
-        if menu.is_clicked {
-            let below = Point::new(header.free_area().right(), rest.y);
-            self.menu_at = below;
-            self.menu.open(MenuKind::Main, below);
+        self.main_button = header.place_end(HeaderBar::BUTTON_SIZE);
+        let symbol = "open-menu-symbolic";
+        if symbol_button(ui, style, Id::new("menu"), self.main_button, symbol, false).is_clicked {
+            self.act(Action::ShowMenu, ui);
         }
         let finder = header.end_button(ui, style, "find", "edit-find-symbolic");
         if finder.is_clicked && self.is_finding {
@@ -399,7 +454,7 @@ impl Console {
         };
         let event = view.show(ui, style, rest, terminal, appearance);
         if let Some(ViewEvent::OpenMenu(at)) = event {
-            self.menu_at = at;
+            self.list_profiles();
             self.menu.open(MenuKind::Text, at);
             ui.refresh();
         }
@@ -410,20 +465,29 @@ impl Console {
             return;
         };
         let has_selection = self.tabs[self.selected].terminal.screen.lock().selection.is_some();
+        let profile = |(index, name): (usize, &String)| {
+            MenuItem::new(name.clone(), "", Action::UseProfile(index)).choice(*name == self.profile)
+        };
+        let profiles = MenuItem::More {
+            label: "Profiles",
+            items: self.profile_names.iter().enumerate().map(profile).collect(),
+        };
         let items = match kind {
             MenuKind::Main => vec![
+                MenuItem::Steps {
+                    label: "Zoom",
+                    less: Some(Action::ZoomOut),
+                    more: Some(Action::ZoomIn),
+                },
+                MenuItem::Line,
                 MenuItem::new("New Window", "Ctrl+Shift+N", Action::NewWindow),
                 MenuItem::new("New Tab", "Ctrl+Shift+T", Action::NewTab),
-                MenuItem::new("Close Tab", "Ctrl+Shift+W", Action::CloseTab),
-                MenuItem::Line,
-                MenuItem::new("Zoom In", "Ctrl+=", Action::ZoomIn),
-                MenuItem::new("Zoom Out", "Ctrl+-", Action::ZoomOut),
-                MenuItem::new("Normal Size", "Ctrl+0", Action::ZoomReset),
-                MenuItem::Line,
                 MenuItem::new("Full Screen", "F11", Action::Fullscreen),
                 MenuItem::Line,
-                MenuItem::new("Profile…", "", Action::ShowProfiles),
+                profiles,
                 MenuItem::new("Preferences", "Ctrl+,", Action::Preferences),
+                MenuItem::new("Keyboard Shortcuts", "Ctrl+Shift+?", Action::Shortcuts),
+                MenuItem::new("About Console", "", Action::About),
             ],
             MenuKind::Text => vec![
                 MenuItem::new("Copy", "Ctrl+Shift+C", Action::Copy).enabled_if(has_selection),
@@ -432,19 +496,32 @@ impl Console {
                 MenuItem::Line,
                 MenuItem::new("Find", "Ctrl+Shift+F", Action::Find),
                 MenuItem::Line,
-                MenuItem::new("Profile…", "", Action::ShowProfiles),
+                profiles,
                 MenuItem::new("Preferences", "Ctrl+,", Action::Preferences),
             ],
-            MenuKind::Profiles => {
-                let item = |(index, name): (usize, &String)| {
-                    let is_used = *name == self.profile;
-                    MenuItem::new(name.clone(), if is_used { "✓" } else { "" }, Action::UseProfile(index))
-                };
-                self.profile_names.iter().enumerate().map(item).collect()
-            }
         };
         if let Some(action) = self.menu.show(ui, style, &items) {
             self.act(action, ui);
+        }
+    }
+
+    fn show_sheet(&mut self, ui: &mut Ui, style: &Style) {
+        let is_closed = match &mut self.sheet {
+            None => return,
+            Some(Sheet::Shortcuts(sheet)) => sheet.show(ui, style, SHORTCUT_GROUPS),
+            Some(Sheet::About(sheet)) => {
+                let about = About {
+                    name: "Console",
+                    icon: "org.runome.Console",
+                    version: env!("CARGO_PKG_VERSION"),
+                    summary: "Runs commands and text programs.",
+                };
+                sheet.show(ui, style, about)
+            }
+        };
+        if is_closed {
+            self.sheet = None;
+            ui.refresh();
         }
     }
 
@@ -482,17 +559,8 @@ impl Console {
 
 /// Starts a program and forgets it.
 fn start_program(command: &mut Command) {
-    match command.spawn() {
-        Ok(mut child) => {
-            // Waiting for it keeps no dead process behind.
-            let waiting = thread::Builder::new()
-                .name("program".to_owned())
-                .spawn(move || child.wait());
-            if let Err(error) = waiting {
-                error!(%error, "Could not follow a started program");
-            }
-        }
-        Err(error) => error!(%error, program = ?command.get_program(), "Could not start a program"),
+    if let Err(error) = apps::start(command) {
+        error!(%error, program = ?command.get_program(), "Could not start a program");
     }
 }
 
@@ -527,7 +595,7 @@ impl App for Console {
         }
         let style = self.style();
         ui.text.set_monospace(&self.settings.get().font);
-        let is_covered = self.menu.is_open() || self.closing.is_some();
+        let is_covered = self.menu.is_open() || self.sheet.is_some() || self.closing.is_some();
         // Header buttons do not keep the keyboard, because Enter and Space belong to the shell.
         if !is_covered && !self.finder.has_focus(ui) {
             view::focus(ui);
@@ -535,6 +603,7 @@ impl App for Console {
         ui.covered(is_covered, |ui| self.content(ui, &style));
         if !self.tabs.is_empty() {
             self.show_menu(ui, &style);
+            self.show_sheet(ui, &style);
         }
         self.flash(ui);
         if let Some(closing) = self.closing {
