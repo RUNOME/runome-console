@@ -15,6 +15,7 @@ use rlibadwaita::{
 };
 use rtk::{
     Color, Rect, apps,
+    folders::shared_file,
     window::{App, Id, Keysym, Modifiers, Request, Ui, Waker},
 };
 use tracing::error;
@@ -37,7 +38,7 @@ const LIGHT_BACKGROUND: f32 = 0.5;
 const FLASH_TIME: Duration = Duration::from_millis(150);
 /// A program that rings all the time is not heard more often than this.
 const BELL_GAP: Duration = Duration::from_millis(300);
-const BELL_SOUND: &str = "/usr/share/sounds/freedesktop/stereo/bell.oga";
+const BELL_SOUND: &str = "sounds/freedesktop/stereo/bell.oga";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuKind {
@@ -259,8 +260,10 @@ impl Console {
             return;
         }
         self.rung_at = Some(now);
-        if self.settings.get().bell == Bell::Sound {
-            start_program(Command::new("pw-play").arg(BELL_SOUND));
+        if self.settings.get().bell == Bell::Sound
+            && let Some(sound) = shared_file(BELL_SOUND)
+        {
+            start_program(Command::new("pw-play").arg(sound));
         }
     }
 
